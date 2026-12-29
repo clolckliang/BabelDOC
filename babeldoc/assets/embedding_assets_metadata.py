@@ -1288,7 +1288,10 @@ FONT_NAMES = {v["font_name"] for v in EMBEDDING_FONT_METADATA.values()}
 CN_FONT_FAMILY = {
     # 手写体
     "script": [
-        "LXGWWenKaiGB-Regular.1.520.ttf",
+        "NotoSans-Italic.ttf",
+        "NotoSans-BoldItalic.ttf",
+        "SourceHanSansCN-Regular.ttf",
+        "SourceHanSansCN-Bold.ttf",
     ],
     # 正文字体
     "normal": [
