@@ -830,6 +830,10 @@ enum ParagraphContent {
 }
 
 enum ParagraphLayoutRole {
+    FixedLabel,
+    CoverHeading { baseline: f64 },
+    SectionHeading { baseline: f64 },
+    Definition { baseline: f64 },
     Title,
     LlmBody,
     OtherText { label: String },
@@ -856,6 +860,7 @@ enum TranslationPath {
 /// Includes source preservation for inseparable table-of-contents rows.
 enum IneligibleReason {
     UnresolvedToc,
+    FixedLabel,
     EmptyComposition,
     SingleFormulaOrUnicode,
     PureNumeric,

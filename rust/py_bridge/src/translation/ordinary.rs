@@ -326,7 +326,7 @@ pub(crate) fn build_input(
     ineligible_reason: &mut Option<IneligibleReason>,
 ) -> PyResult<Option<stage::TranslateInput>> {
     if let Some(reason) =
-        babeldoc_pipeline_stages::translation::paragraph_helpers::toc_preservation_reason(paragraph)
+        babeldoc_pipeline_stages::translation::paragraph_helpers::preservation_reason(paragraph)
     {
         *ineligible_reason = Some(reason);
         return Ok(None);

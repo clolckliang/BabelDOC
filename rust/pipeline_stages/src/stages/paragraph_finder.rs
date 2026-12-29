@@ -1,6 +1,7 @@
 //! Serial paragraph construction over `babeldoc-ir`.
 use super::paragraph_finder_inputs::{DebugIdSource, ParagraphFinderInputs};
 mod recovery;
+mod structured;
 use super::tree_metrics::*;
 use crate::shared::layout_helper::{
     self as lh, CharacterLike, HEIGHT_NOT_USFUL_CHAR_IN_CHAR, Layout, LayoutIndex, SPACE_REGEX,
@@ -316,6 +317,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
         }
         add_spaces_between_lines(&mut lines);
         let mut merged = WorkingParagraph {
+            structured_role: None,
             debug_id,
             layout_id,
             raw_layout_label,
@@ -338,6 +340,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
 /// Stage-local working paragraph before freezing into `ParagraphFinderParagraph`.
 #[derive(Clone)]
 struct WorkingParagraph {
+    structured_role: Option<ParagraphLayoutRole>,
     debug_id: String,
     layout_id: LayoutId,
     raw_layout_label: String,
@@ -825,6 +828,7 @@ fn process_page(
             let debug_id = id(inputs.debug_ids)?;
             let scope = char_scope(&ch).cloned().unwrap_or(RenderScope::PageMainStream);
             paras.push(WorkingParagraph {
+                structured_role: None,
                 debug_id,
                 layout_id: layout.id,
                 raw_layout_label: layout.name.clone(),
@@ -908,6 +912,7 @@ fn process_page(
                 let tail = paras[i].lines.split_off(j);
                 let debug_id = id(inputs.debug_ids)?;
                 let mut new_para = WorkingParagraph {
+                    structured_role: None,
                     debug_id,
                     layout_id: paras[i].layout_id,
                     raw_layout_label: paras[i].raw_layout_label.clone(),
@@ -977,6 +982,7 @@ fn process_page(
 
     merge_toc_fragments(&mut paras)?;
     recovery::protect_ambiguous(&mut paras);
+    structured::recover(&mut paras, &lp_page, inputs.debug_ids)?;
 
     for p in &mut paras {
         p.update(true)?;
@@ -1024,7 +1030,9 @@ fn process_page(
             let origin = ParagraphOrigin::DocumentText {
                 debug_id: DebugId(p.debug_id),
                 layout_id: p.layout_id,
-                layout_role: layout_role_from_label(&p.raw_layout_label),
+                layout_role: p
+                    .structured_role
+                    .unwrap_or_else(|| layout_role_from_label(&p.raw_layout_label)),
                 raw_layout_label: p.raw_layout_label,
             };
             let content = p
@@ -1193,6 +1201,7 @@ mod toc_fragment_tests {
             },
         );
         let mut paragraph = WorkingParagraph {
+            structured_role: None,
             debug_id: id.to_owned(),
             layout_id: LayoutId(1),
             raw_layout_label: "plain text".to_owned(),

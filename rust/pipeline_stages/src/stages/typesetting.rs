@@ -1006,7 +1006,44 @@ pub struct Typesetting {
     font_source_styles: HashMap<String, SourceFontStyle>,
 }
 
+#[derive(Clone, Copy)]
+struct Anchor {
+    right: bool,
+    baseline: f64,
+    expected: usize,
+}
+
+impl Anchor {
+    fn from_paragraph(p: &AddDebugInformationParagraph) -> Option<Self> {
+        use babeldoc_ir::ParagraphLayoutRole as Role;
+        let ParagraphOrigin::DocumentText { layout_role, .. } = p.origin() else {
+            return None;
+        };
+        let (right, baseline) = match layout_role {
+            Role::CoverHeading { baseline } => (true, *baseline),
+            Role::Definition { baseline } | Role::SectionHeading { baseline } => (false, *baseline),
+            _ => return None,
+        };
+        let expected = p
+            .content()
+            .iter()
+            .map(|c| match c {
+                AddDebugInformationParagraphContent::TranslatedText { value } => {
+                    value.unicode().chars().filter(|c| *c != '\n').count()
+                }
+                _ => 0,
+            })
+            .sum();
+        Some(Self {
+            right,
+            baseline,
+            expected,
+        })
+    }
+}
+
 struct PreparedParagraphUnits {
+    anchor: Option<Anchor>,
     entry: Option<toc_layout::Entry>,
     units: Vec<TypesettingUnit>,
     rich_lines: Option<Vec<RichTextLine>>,
@@ -1297,6 +1334,7 @@ impl Typesetting {
             ParagraphTranslationOutcome::Passthrough { .. } => Vec::new(),
         };
         Ok(PreparedParagraphUnits {
+            anchor: Anchor::from_paragraph(p),
             entry: toc_layout::Entry::from_paragraph(p, &out),
             units: out,
             rich_lines,
@@ -1441,6 +1479,87 @@ impl Typesetting {
             out.push(relocated);
         }
         Ok((out, fit))
+    }
+
+    // Fit inside the original slot only. Do not expand into the adjacent
+    // graphic, label or row, and never emit a partially mapped translation.
+    fn render_anchored(
+        &self,
+        anchor: Anchor,
+        units: &mut [TypesettingUnit],
+        b: BoundingBox,
+        styles: &mut StylePool,
+    ) -> Result<(f64, Vec<TypesettingCharacter>, bool), StageError> {
+        let no_fit = (1., vec![], false);
+        if units.len() != anchor.expected || units.iter().any(|u| u.unicode.is_none()) {
+            return Ok(no_fit);
+        }
+        for step in 0..=6 {
+            let scale = 1. - step as f64 * 0.05;
+            let (mut placed, fit) = self.layout(units, &b, scale, 1.15, false, false)?;
+            if !fit || placed.is_empty() {
+                continue;
+            }
+            // Do not break identifiers (e.g. part numbers) across rows.
+            let mut source = units.iter().enumerate().filter(|(_, u)| !u.calc_is_space());
+            let mut previous = None;
+            let mut broken = false;
+            for u in placed.iter().filter(|u| !u.calc_is_space()) {
+                let Some((idx, _)) = source.next() else {
+                    broken = true;
+                    break;
+                };
+                if idx > 0
+                    && previous != u.y
+                    && previous.is_some()
+                    && units[idx - 1..=idx].iter().all(|ch| {
+                        ch.try_get_unicode().is_some_and(|s| {
+                            s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        })
+                    })
+                {
+                    broken = true;
+                    break;
+                }
+                previous = u.y;
+            }
+            if broken || source.next().is_some() {
+                continue;
+            }
+            // Prefer modest shrinking to stranding a short title ending
+            // on its own line. Allow the wrap again at the size floor.
+            if anchor.right && scale > 0.85 && placed.len() > 3 {
+                let last = placed.last().unwrap().y;
+                if placed[placed.len() - 3].y != last {
+                    continue;
+                }
+            }
+            let dy = anchor.baseline - placed[0].y.unwrap();
+            let mut valid = true;
+            for row in placed.chunk_by_mut(|a, b| a.y == b.y) {
+                let right = row.last_mut().unwrap().box_value()?.x2;
+                let dx = if anchor.right { b.x2 - right } else { 0. };
+                if dx < -0.01 || right + dx > b.x2 + 0.01 {
+                    valid = false;
+                    break;
+                }
+                for u in row {
+                    let y = u.y.unwrap() + dy;
+                    valid &= y >= b.y - 1. && y <= b.y2;
+                    u.x = u.x.map(|x| x + dx);
+                    u.y = Some(y);
+                    u.box_cache = None;
+                }
+            }
+            if valid {
+                let mut rendered = vec![];
+                for u in &mut placed {
+                    rendered.extend(u.render(styles)?.0);
+                }
+                return Ok((scale, rendered, true));
+            }
+        }
+        Ok(no_fit)
     }
 
     fn render_rich_lines(
@@ -1722,7 +1841,14 @@ impl Typesetting {
 
         let mut expanded_box = false;
         let mut ever_failed_render = false;
-        let (scale, rendered_chars, fitted) = if let Some(entry) = &prepared.entry {
+        let (scale, rendered_chars, fitted) = if let Some(anchor) = prepared.anchor {
+            self.render_anchored(
+                anchor,
+                &mut prepared.units,
+                initial_box.unwrap(),
+                page.styles_mut(),
+            )?
+        } else if let Some(entry) = &prepared.entry {
             entry.render(&mut prepared.units, page.styles_mut())?
         } else if let Some(lines) = prepared.rich_lines.clone() {
             let (scale, rendered, fitted) =
@@ -1864,7 +1990,10 @@ impl Typesetting {
             for index in 0..page.paragraphs().len() {
                 let prepared = &mut prepared_pages[page_idx][index];
                 // Fixed-position leaders should not vote on the body font scale.
-                if prepared.entry.is_some() || prepared.rich_lines.is_some() {
+                if prepared.anchor.is_some()
+                    || prepared.entry.is_some()
+                    || prepared.rich_lines.is_some()
+                {
                     page.paragraphs_mut()[index].set_optimal_scale(Some(1.));
                     continue;
                 }
@@ -1989,7 +2118,7 @@ impl Typesetting {
             if prepared_pages
                 .iter()
                 .flatten()
-                .any(|p| p.entry.is_some() || p.rich_lines.is_some())
+                .any(|p| p.anchor.is_some() || p.entry.is_some() || p.rich_lines.is_some())
             {
                 return Ok(font_tables);
             }

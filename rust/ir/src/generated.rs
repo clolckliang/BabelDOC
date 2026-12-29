@@ -220,6 +220,10 @@ pub enum FormulaProtectionReason {
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum ParagraphLayoutRole {
+    FixedLabel,
+    CoverHeading { baseline: f64 },
+    SectionHeading { baseline: f64 },
+    Definition { baseline: f64 },
     Title,
     LlmBody,
     OtherText { label: String },
@@ -242,6 +246,7 @@ pub enum TranslationPath {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum IneligibleReason {
     UnresolvedToc,
+    FixedLabel,
     EmptyComposition,
     SingleFormulaOrUnicode,
     PureNumeric,

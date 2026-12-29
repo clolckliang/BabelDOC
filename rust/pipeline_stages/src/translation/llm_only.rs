@@ -144,7 +144,10 @@ pub fn paragraph_facts_from_ir(
         } => (
             Some(debug_id.0.clone()),
             Some(raw_layout_label.clone()),
-            matches!(layout_role, ParagraphLayoutRole::Title),
+            matches!(
+                layout_role,
+                ParagraphLayoutRole::Title | ParagraphLayoutRole::SectionHeading { .. }
+            ),
         ),
         ParagraphOrigin::ContentFilterHint { .. } => (None, None, false),
     };

@@ -180,12 +180,18 @@ pub fn is_placeholder_only_translation_paragraph(paragraph: &TranslationParagrap
         })
 }
 
-/// ParagraphFinder has identified the block as a TOC but cannot assign all
-/// glyphs safely. Keep the original runs out of both translation paths.
-pub fn toc_preservation_reason(paragraph: &StylesAndFormulasParagraph) -> Option<IneligibleReason> {
-    matches!(paragraph.origin(), ParagraphOrigin::DocumentText { raw_layout_label, .. }
-        if raw_layout_label == "toc_unresolved")
-    .then_some(IneligibleReason::UnresolvedToc)
+/// Keep unresolved TOC blocks and fixed labels out of both translation paths.
+pub fn preservation_reason(paragraph: &StylesAndFormulasParagraph) -> Option<IneligibleReason> {
+    match paragraph.origin() {
+        ParagraphOrigin::DocumentText {
+            layout_role: babeldoc_ir::ParagraphLayoutRole::FixedLabel,
+            ..
+        } => Some(IneligibleReason::FixedLabel),
+        ParagraphOrigin::DocumentText {
+            raw_layout_label, ..
+        } if raw_layout_label == "toc_unresolved" => Some(IneligibleReason::UnresolvedToc),
+        _ => None,
+    }
 }
 
 /// Classifies explicit translation ineligibility reasons.
@@ -194,7 +200,7 @@ pub fn classify_ineligible_reason(
     formulas: &FormulaPool,
     min_text_length: usize,
 ) -> Option<IneligibleReason> {
-    if let Some(reason) = toc_preservation_reason(paragraph) {
+    if let Some(reason) = preservation_reason(paragraph) {
         return Some(reason);
     }
     if !matches!(paragraph.origin(), ParagraphOrigin::DocumentText { .. }) {
