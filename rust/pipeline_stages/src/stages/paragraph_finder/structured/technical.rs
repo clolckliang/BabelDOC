@@ -230,6 +230,41 @@ fn variable_end(cs: &[ParagraphFinderCharacter]) -> Option<usize> {
     Some(end)
 }
 
+// Retain a typeset assignment as source glyphs, including its subscripts.
+// A following "where:" belongs to prose and must remain translatable.
+fn equation_end(cs: &[ParagraphFinderCharacter]) -> Option<usize> {
+    let base = cs.first()?.bounding_box();
+    let height = base.y2 - base.y;
+    if height <= 0.
+        || !cs
+            .iter()
+            .any(|c| c.char_unicode_cow().as_deref() == Some("="))
+    {
+        return None;
+    }
+    let text = text_chars(cs);
+    static EQUATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"^([A-Za-zΑ-ω][A-Za-zΑ-ω0-9]{0,6}\s*=\s*[A-Za-zΑ-ω0-9]{1,7}(?:\s*[+*/×÷−-]\s*[A-Za-zΑ-ω0-9]{1,7})+)(?:([,;])\s*(?i:where)\s*[:：]?)?\s*$"
+    ).unwrap()
+    });
+    let m = EQUATION.captures(&text)?;
+    let end = match m.get(2) {
+        Some(separator) => boundary(cs, separator.end())?,
+        None => cs.len(),
+    };
+    cs[..end]
+        .iter()
+        .any(|c| {
+            let b = c.bounding_box();
+            b.y < base.y - 0.08 * height
+                && b.y2 - b.y < height * 0.95
+                && c.char_unicode_cow()
+                    .is_some_and(|s| s.chars().any(char::is_alphanumeric))
+        })
+        .then_some(end)
+}
+
 pub(super) fn symbols(
     ps: &mut Vec<WorkingParagraph>,
     ids: &mut dyn DebugIdSource,
@@ -240,9 +275,19 @@ pub(super) fn symbols(
             && p.raw_layout_label == "plain text"
             && visible(&p)
             && let Some(cs) = p.lines.first().map(|l| l.characters())
-            && let Some(end) = variable_end(cs)
-            && let Some(start) = cs[end..].iter().position(|c| !is_space(c)).map(|n| n + end)
+            && let Some(end) = variable_end(cs).or_else(|| {
+                if p.lines.len() == 1 {
+                    equation_end(cs)
+                } else {
+                    None
+                }
+            })
         {
+            let Some(start) = cs[end..].iter().position(|c| !is_space(c)).map(|n| n + end) else {
+                p.structured_role = Some(Role::FixedLabel);
+                out.push(p);
+                continue;
+            };
             let baseline = cs[start].bounding_box().y;
             let label = line(&cs[..end])?;
             let body = line(&cs[start..])?;

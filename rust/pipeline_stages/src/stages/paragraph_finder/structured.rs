@@ -734,4 +734,43 @@ mod tests {
         assert!(ps[0].all_chars().iter().all(|c| *c.vertical()));
         assert!(!ps[0].vertical);
     }
+
+    #[test]
+    fn preserve_lowered_equation_but_translate_its_introduction() {
+        let mut p = block();
+        let mut cs = vec![
+            glyph("t", area(0., 40., 4.)),
+            glyph(
+                "TS",
+                BoundingBox {
+                    x: 4.,
+                    y: 38.,
+                    x2: 12.,
+                    y2: 46.,
+                },
+            ),
+            glyph(" ", area(12., 40., 15.)),
+            glyph("=", area(15., 40., 20.)),
+            glyph(" tA + tAck", area(20., 40., 62.)),
+            glyph(",", area(62., 40., 64.)),
+            glyph(" ", area(64., 40., 67.)),
+            glyph("where:", area(67., 40., 95.)),
+        ];
+        for (len, count) in [(8, 2), (5, 1)] {
+            p.lines = vec![line(&cs[..len]).unwrap()];
+            let mut ps = vec![p.clone()];
+            technical::symbols(&mut ps, &mut RandomDebugIdSource).unwrap();
+            assert_eq!(ps.len(), count);
+            assert_eq!(ps[0].structured_role, Some(Role::FixedLabel));
+            assert_eq!(ps[0].lines[0].characters()[1].bounding_box().y, 38.);
+            if count == 2 {
+                assert_eq!(working_text(&ps[1]), "where:");
+            }
+        }
+        cs[7] = glyph("please see below", area(67., 40., 140.));
+        p.lines = vec![line(&cs).unwrap()];
+        let mut ps = vec![p];
+        technical::symbols(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert!(ps[0].structured_role.is_none());
+    }
 }
