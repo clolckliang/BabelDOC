@@ -847,7 +847,8 @@ fn process_page(
         paras.last_mut().unwrap().direct_chars.push(ch);
     }
 
-    seams::repair(&mut paras,inputs.debug_ids)?;
+    seams::repair_regions(&mut paras, &pf_layouts, &lp_page);
+    seams::repair(&mut paras, inputs.debug_ids)?;
     for p in &mut paras {
         p.update(false)?;
     }
@@ -1392,7 +1393,7 @@ mod toc_fragment_tests {
         assert_eq!(paragraphs[0].lines[0].bounding_box().x2, 32.);
     }
 
-    fn raw_piece(id: &str, text: &str, x: f64, y: f64) -> WorkingParagraph {
+    pub(super) fn raw_piece(id: &str, text: &str, x: f64, y: f64) -> WorkingParagraph {
         let area = |x| BoundingBox {
             x,
             y,
