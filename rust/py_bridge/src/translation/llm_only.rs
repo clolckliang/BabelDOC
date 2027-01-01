@@ -449,7 +449,7 @@ pub fn process(
         };
         let title = title_value.map(|(id, text)| (id.as_str(), text.as_str()));
         let local_title = local_title_value.map(|(id, text)| (id.as_str(), text.as_str()));
-        let prompt = stage::render_batch_prompt(
+        let mut prompt = stage::render_batch_prompt(
             &roles,
             &lang,
             &serialized,
@@ -458,6 +458,18 @@ pub fn process(
             local_title,
             &glossaries,
         );
+        if batch.kind == stage::GroupKind::CrossPage
+            && let [left, right] = inputs.as_slice()
+            && left.trim_end().ends_with(|c: char| c.is_ascii_alphabetic())
+            && right
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_lowercase())
+        {
+            // Keep the JSON and page ownership intact for replay and typesetting.
+            if let Some(pos) = prompt.rfind("## Here is the input:") {
+                prompt.insert_str(pos,"The second item continues the first across a page break. Read them together for terminology and grammar. Keep each fragment in its own ID, including all addresses, offsets and units. Do not omit or repeat text.\n\n");
+            }
+        }
         let title_context = title_value.cloned();
         let local_title_context = local_title_value.cloned();
         let group = if batch.kind == stage::GroupKind::Page {

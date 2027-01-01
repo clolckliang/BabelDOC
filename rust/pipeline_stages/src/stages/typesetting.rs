@@ -1031,7 +1031,10 @@ impl Anchor {
                 AddDebugInformationParagraphContent::TranslatedText { value } => {
                     value.unicode().chars().filter(|c| *c != '\n').count()
                 }
-                _ => 0,
+                AddDebugInformationParagraphContent::StyledSourceText { value } => {
+                    value.characters().len()
+                }
+                AddDebugInformationParagraphContent::Formula { .. } => 1,
             })
             .sum();
         Some(Self {
@@ -1344,6 +1347,7 @@ impl Typesetting {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn layout(
         &self,
         units: &mut [TypesettingUnit],
@@ -1352,6 +1356,7 @@ impl Typesetting {
         line_skip: f64,
         first_line_indent: bool,
         english: bool,
+        baseline: Option<f64>,
     ) -> Result<(Vec<TypesettingUnit>, bool), StageError> {
         let mut sizes = Vec::new();
         for u in units.iter() {
@@ -1388,7 +1393,7 @@ impl Typesetting {
         };
         let (bx, by, right, top) = (b.x, b.y, b.x2, b.y2);
         let mut x = bx;
-        let mut y = top - avg;
+        let mut y = baseline.unwrap_or(top - avg);
         let mut line_height: f64 = 0.;
         let mut line_heights = sizes;
         line_heights.clear();
@@ -1491,12 +1496,52 @@ impl Typesetting {
         styles: &mut StylePool,
     ) -> Result<(f64, Vec<TypesettingCharacter>, bool), StageError> {
         let no_fit = (1., vec![], false);
-        if units.len() != anchor.expected || units.iter().any(|u| u.unicode.is_none()) {
+        if units.len() != anchor.expected {
+            return Ok(no_fit);
+        }
+        // Source spans and superscripts store absolute glyph coordinates.
+        // Position them on the target baseline during layout, before relocation.
+        let mixed = units.iter().any(|u| u.unicode.is_none());
+        if mixed
+            && (anchor.right
+                || units.iter().any(|u| {
+                    u.formula
+                        .as_ref()
+                        .is_some_and(|f| !f.pdf_curve.is_empty() || !f.pdf_form.is_empty())
+                }))
+        {
             return Ok(no_fit);
         }
         for step in 0..=6 {
             let scale = 1. - step as f64 * 0.05;
-            let (mut placed, fit) = self.layout(units, &b, scale, 1.15, false, false)?;
+            if mixed {
+                let (mut placed, fit) =
+                    self.layout(units, &b, scale, 1.15, false, true, Some(anchor.baseline))?;
+                if !fit || placed.is_empty() {
+                    continue;
+                }
+                let mut inside = true;
+                for unit in &mut placed {
+                    let bounds = unit.box_value()?;
+                    if bounds.x < b.x - 0.01
+                        || bounds.x2 > b.x2 + 0.01
+                        || bounds.y < b.y - 1.
+                        || bounds.y > b.y2
+                    {
+                        inside = false;
+                        break;
+                    }
+                }
+                if !inside {
+                    continue;
+                }
+                let mut rendered = vec![];
+                for unit in &mut placed {
+                    rendered.extend(unit.render(styles)?.0);
+                }
+                return Ok((scale, rendered, true));
+            }
+            let (mut placed, fit) = self.layout(units, &b, scale, 1.15, false, false, None)?;
             if !fit || placed.is_empty() {
                 continue;
             }
@@ -1601,7 +1646,8 @@ impl Typesetting {
                     }
                 }
                 b.x2 += 0.05;
-                let (placed, fit) = self.layout(line_units, &b, candidate, 1.3, false, false)?;
+                let (placed, fit) =
+                    self.layout(line_units, &b, candidate, 1.3, false, false, None)?;
                 Ok(fit.then_some(placed))
             })?
             else {
@@ -1689,7 +1735,7 @@ impl Typesetting {
         let mut expand = 0;
         while scale >= 0.1 {
             if let Ok((placed, fit)) =
-                self.layout(units, &b, scale, skip, first_line_indent, english)
+                self.layout(units, &b, scale, skip, first_line_indent, english, None)
             {
                 if fit {
                     let mut failed = false;

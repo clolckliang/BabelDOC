@@ -303,7 +303,9 @@ fn repair_suffixes(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> 
     while i < paras.len() {
         let (a, b) = (&paras[i - 1], &paras[i]);
         if a.raw_layout_label == "plain text"
-            && b.raw_layout_label == "fallback_line"
+            && matches!(b.raw_layout_label.as_str(), "fallback_line" | "plain text")
+            && a.structured_role.is_none()
+            && b.structured_role.is_none()
             && b.lines.len() == 1
             && visible(b)
             && visible(a)
@@ -334,16 +336,16 @@ pub(super) fn recover(
     page: &LayoutParserIrPage,
     ids: &mut dyn DebugIdSource,
 ) -> Result<(), StageError> {
-    if cover(paras, page, ids)? {
-        repair_suffixes(paras)?;
-    }
+    cover(paras, page, ids)?;
+    repair_suffixes(paras)?;
     definitions(paras, ids)?;
-    // Only restore a heading gutter matching this list's label column.
+    // Prefer a measured glossary column, otherwise require a wide title gutter.
     let label_x = paras.windows(2).find_map(|pair| {
         matches!(pair[1].structured_role, Some(Role::Definition { .. }))
             .then(|| pair[0].lines[0].characters()[0].bounding_box().x)
     });
-    if let Some(x) = label_x {
+    {
+        // Numbered titles in manuals also use a wide gutter outside glossaries.
         for i in (0..paras.len()).rev() {
             let p = &paras[i];
             if p.raw_layout_label != "title"
@@ -354,7 +356,7 @@ pub(super) fn recover(
                 continue;
             }
             let cs = p.lines[0].characters();
-            let Some((end, start)) = heading(cs, x) else {
+            let Some((end, start)) = heading(cs, label_x) else {
                 continue;
             };
             let number = part(
@@ -374,10 +376,12 @@ pub(super) fn recover(
             paras.splice(i..=i, [number, title]);
         }
     }
-    Ok(())
+    technical::split(paras, ids)
 }
 
-fn heading(cs: &[ParagraphFinderCharacter], column: f64) -> Option<(usize, usize)> {
+mod technical;
+
+fn heading(cs: &[ParagraphFinderCharacter], column: Option<f64>) -> Option<(usize, usize)> {
     let end = cs.iter().position(is_space)?;
     let start = end + cs[end..].iter().position(|c| !is_space(c))?;
     let text = text_chars(&cs[..end]);
@@ -386,7 +390,13 @@ fn heading(cs: &[ParagraphFinderCharacter], column: f64) -> Option<(usize, usize
     (text
         .split('.')
         .all(|s| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()))
-        && (right.x - column).abs() <= 2.
+        && match column {
+            Some(x) => (right.x - x).abs() <= 2.,
+            None => {
+                right.x - left.x2 >= 1.5 * (right.y2 - right.y)
+                    && text_chars(&cs[start..]).chars().any(char::is_alphabetic)
+            }
+        }
         && right.x - left.x2 > right.y2 - right.y
         && (right.y - left.y).abs() < 1.)
         .then_some((end, start))
@@ -515,8 +525,9 @@ mod tests {
             glyph(" ", area(24., 40., 27.)),
             glyph("Terms", area(60., 40., 90.)),
         ];
-        assert_eq!(heading(&cs, 60.), Some((1, 2)));
-        assert!(heading(&cs, 45.).is_none());
+        assert_eq!(heading(&cs, Some(60.)), Some((1, 2)));
+        assert_eq!(heading(&cs, None), Some((1, 2)));
+        assert!(heading(&cs, Some(45.)).is_none());
     }
 
     #[test]
@@ -534,5 +545,113 @@ mod tests {
         let mut ps = vec![a, b];
         repair_suffixes(&mut ps).unwrap();
         assert_eq!(ps.len(), 2);
+    }
+
+    fn technical_rows(values: &[(&str, f64)]) -> WorkingParagraph {
+        let mut p = block();
+        p.lines = values
+            .iter()
+            .enumerate()
+            .map(|(i, (value, x))| {
+                let y = 100. - i as f64 * 11.;
+                let cs: Vec<_> = value
+                    .chars()
+                    .enumerate()
+                    .map(|(j, c)| {
+                        let left = x + j as f64 * 4.;
+                        glyph(&c.to_string(), area(left, y, left + 4.))
+                    })
+                    .collect();
+                line(&cs).unwrap()
+            })
+            .collect();
+        p
+    }
+
+    #[test]
+    fn nested_bullets_and_wrapped_lines_keep_their_order() {
+        let mut ps = vec![technical_rows(&[
+            ("• References", 10.),
+            ("– AN123: ABC", 25.),
+            ("continued", 33.),
+            ("– AN456: XYZ", 25.),
+        ])];
+        technical::split(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(
+            ps.iter().map(working_text).collect::<Vec<_>>(),
+            [
+                "•",
+                "References",
+                "–",
+                "AN123: ABCcontinued",
+                "–",
+                "AN456: XYZ"
+            ]
+        );
+        assert_eq!(ps[3].lines.len(), 2);
+    }
+
+    #[test]
+    fn preserve_technical_ids_even_when_the_detector_joins_rows() {
+        let mut p = technical_rows(&[
+            ("BL_CAN_Loop refers to CAN", 10.),
+            ("BL_SPI_Loop refers to SPI", 10.),
+        ]);
+        let cs: Vec<_> = p
+            .lines
+            .iter()
+            .flat_map(|l| l.characters().iter().cloned())
+            .collect();
+        p.lines = vec![line(&cs).unwrap()];
+        let mut ps = vec![p];
+        technical::split(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(
+            ps.iter().map(working_text).collect::<Vec<_>>(),
+            [
+                "BL_CAN_Loop",
+                "refers to CAN",
+                "BL_SPI_Loop",
+                "refers to SPI"
+            ]
+        );
+        for pair in ps.chunks_exact(2) {
+            assert_eq!(pair[0].structured_role, Some(Role::FixedLabel));
+            assert!(matches!(
+                pair[1].structured_role,
+                Some(Role::Definition { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn aligned_values_do_not_absorb_following_prose() {
+        let mut ps = vec![technical_rows(&[
+            ("X = 1: USART", 10.),
+            ("X = 2: SPI", 10.),
+            ("Example: read the ID", 10.),
+        ])];
+        technical::split(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(
+            ps.iter().map(working_text).collect::<Vec<_>>(),
+            ["X = 1:", "USART", "X = 2:", "SPI", "Example: read the ID"]
+        );
+    }
+
+    #[test]
+    fn technical_lists_exclude_tables_equations_and_isolated_markers() {
+        let mut table = technical_rows(&[("X = 1: USART", 10.), ("X = 2: SPI", 10.)]);
+        let mut formula = table.clone();
+        table.raw_layout_label = "table_text".into();
+        formula.lines[0].characters_mut()[0].set_formula_layout_id(Some(LayoutId(3)));
+        let mut ps = vec![
+            table,
+            formula,
+            technical_rows(&[("X = 1: USART", 10.), ("X = 2: SPI", 25.)]),
+            technical_rows(&[("This means a", 10.), ("value of 1.", 10.)]),
+            technical_rows(&[("X = 1", 10.), ("X = 2", 10.)]),
+        ];
+        technical::split(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(ps.len(), 5);
+        assert!(ps.iter().all(|p| p.structured_role.is_none()));
     }
 }
