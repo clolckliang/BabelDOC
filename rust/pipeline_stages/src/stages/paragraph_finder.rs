@@ -1486,4 +1486,32 @@ mod toc_fragment_tests {
         assert_eq!(ps.len(), 1);
         assert_eq!(super::working_text(&ps[0]), "The .WAV file.");
     }
+
+    #[test]
+    fn clipped_caption_lines_keep_memory_identifiers_and_respect_region_boundaries() {
+        for label in ["figure_caption", "table_caption"] {
+            let mut ps = vec![
+                raw_piece("a", "When DMA ", 0., 80.),
+                raw_piece("b", "transfers data from one SRAM buffer to", 36., 80.),
+                raw_piece("c", "the other S", 0., 68.),
+                raw_piece("d", "RAM buffer.", 44., 68.),
+                raw_piece("e", "Figure 2", 88., 68.),
+            ];
+            for i in [1, 3, 4] {
+                ps[i].raw_layout_label = label.into();
+            }
+            ps[4].layout_id = LayoutId(7);
+            super::seams::repair(
+                &mut ps,
+                &mut crate::stages::paragraph_finder_inputs::RandomDebugIdSource,
+            )
+            .unwrap();
+            assert_eq!(ps.len(), 2);
+            assert_eq!(ps[0].raw_layout_label, label);
+            ps[0].split_lines().unwrap();
+            assert_eq!(ps[0].lines.len(), 2);
+            assert_eq!(super::text_chars(ps[0].lines[1].characters()), "the other SRAM buffer.");
+            assert_eq!(super::working_text(&ps[1]), "Figure 2");
+        }
+    }
 }

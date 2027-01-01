@@ -1,11 +1,8 @@
 //! Reconcile detector seams before spacing and paragraph grouping.
 use super::*;
 
-fn eligible(p: &WorkingParagraph) -> bool {
-    matches!(
-        p.raw_layout_label.as_str(),
-        "plain text" | "text" | "paragraph_hybrid" | "fallback_line" | "title"
-    ) && p.scope == RenderScope::PageMainStream
+fn visible_text(p: &WorkingParagraph) -> bool {
+    p.scope == RenderScope::PageMainStream
         && !p.direct_chars.is_empty()
         && p.direct_chars.iter().all(|c| {
             !*c.vertical()
@@ -21,6 +18,13 @@ fn eligible(p: &WorkingParagraph) -> bool {
                     }
                 )
         })
+}
+
+fn eligible(p: &WorkingParagraph) -> bool {
+    matches!(
+        p.raw_layout_label.as_str(),
+        "plain text" | "text" | "paragraph_hybrid" | "fallback_line" | "title"
+    ) && visible_text(p)
 }
 
 // Identify complete rows by source baseline even if boxes cut through titles,
@@ -125,15 +129,23 @@ fn restore_rows(
 fn seam(a: &WorkingParagraph, b: &WorkingParagraph, continuing: bool) -> bool {
     if !matches!(
         a.raw_layout_label.as_str(),
-        "fallback_line" | "plain text" | "text"
+        "fallback_line" | "plain text" | "text" | "figure_caption" | "table_caption"
     ) || !matches!(
         b.raw_layout_label.as_str(),
-        "fallback_line" | "plain text" | "text"
+        "fallback_line" | "plain text" | "text" | "figure_caption" | "table_caption"
     ) || (!continuing
         && a.raw_layout_label != "fallback_line"
         && b.raw_layout_label != "fallback_line")
-        || !eligible(a)
-        || !eligible(b)
+        || !visible_text(a)
+        || !visible_text(b)
+    {
+        return false;
+    }
+    // A detector can mark prose next to a graphic as a caption. Never
+    // cross from that region into an independent caption or body block.
+    if a.raw_layout_label != "fallback_line"
+        && b.raw_layout_label != "fallback_line"
+        && (a.raw_layout_label != b.raw_layout_label || a.layout_id != b.layout_id)
     {
         return false;
     }
@@ -154,8 +166,11 @@ fn seam(a: &WorkingParagraph, b: &WorkingParagraph, continuing: bool) -> bool {
 // lines. Only restore wraps belonging to that same body region.
 fn wraps(a: &WorkingParagraph, b: &WorkingParagraph) -> bool {
     if a.layout_id != b.layout_id
-        || a.raw_layout_label != "plain text"
-        || b.raw_layout_label != "plain text"
+        || a.raw_layout_label != b.raw_layout_label
+        || !matches!(
+            a.raw_layout_label.as_str(),
+            "plain text" | "text" | "figure_caption" | "table_caption"
+        )
     {
         return false;
     }

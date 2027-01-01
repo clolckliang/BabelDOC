@@ -40,6 +40,17 @@ pub fn render_batch_prompt(
             ));
         }
     }
+    // Parallel verbs with parenthesized arguments are often translated
+    // twice, once in the main clause and again inside the parentheses.
+    if lang_out.eq_ignore_ascii_case("zh-CN")
+        && batch_text_for_glossary.lines().any(|line| {
+            line.contains(") and ") && line.matches(" (").count() >= 2
+        })
+    {
+        contextual_lines.push(
+            "For parallel actions, express each action and its parenthesized detail once. Keep each source or destination attached to the correct action.".into(),
+        );
+    }
     let contextual_hints_block = if contextual_lines.is_empty() {
         String::new()
     } else {
