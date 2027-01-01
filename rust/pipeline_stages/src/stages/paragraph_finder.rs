@@ -1,6 +1,7 @@
 //! Serial paragraph construction over `babeldoc-ir`.
 use super::paragraph_finder_inputs::{DebugIdSource, ParagraphFinderInputs};
 mod recovery;
+mod seams;
 mod structured;
 use super::tree_metrics::*;
 use crate::shared::layout_helper::{
@@ -846,6 +847,7 @@ fn process_page(
         paras.last_mut().unwrap().direct_chars.push(ch);
     }
 
+    seams::repair(&mut paras,inputs.debug_ids)?;
     for p in &mut paras {
         p.update(false)?;
     }
@@ -1388,5 +1390,100 @@ mod toc_fragment_tests {
             Some("Orchard .......... 12")
         );
         assert_eq!(paragraphs[0].lines[0].bounding_box().x2, 32.);
+    }
+
+    fn raw_piece(id: &str, text: &str, x: f64, y: f64) -> WorkingParagraph {
+        let area = |x| BoundingBox {
+            x,
+            y,
+            x2: x + 4.,
+            y2: y + 10.,
+        };
+        let mut p = fragment(id, text, area(x));
+        p.lines.clear();
+        p.direct_chars = text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                fragment(id, &c.to_string(), area(x + i as f64 * 4.)).lines[0].characters()[0]
+                    .clone()
+            })
+            .collect();
+        p.raw_layout_label = "fallback_line".into();
+        p
+    }
+
+    #[test]
+    fn detector_seams_restore_titles_without_eating_heading_or_page_numbers() {
+        let mut a = raw_piece("a", "Contents", 0., 100.);
+        a.direct_chars
+            .extend(raw_piece("b", "Over", 0., 80.).direct_chars);
+        let mut ps = vec![
+            a,
+            raw_piece("c", "view............2", 16., 80.),
+            raw_piece("d", "Data............3", 16., 60.),
+        ];
+        super::seams::repair(
+            &mut ps,
+            &mut crate::stages::paragraph_finder_inputs::RandomDebugIdSource,
+        )
+        .unwrap();
+        assert_eq!(
+            ps.iter().map(super::working_text).collect::<Vec<_>>(),
+            ["Contents", "Overview............2", "Data............3"]
+        );
+        assert_ne!(ps[0].debug_id, ps[1].debug_id);
+    }
+
+    #[test]
+    fn restore_wrapped_body_but_respect_gutters_and_non_text_regions() {
+        let mut ps = vec![
+            raw_piece("a", "To drive ext", 0., 80.),
+            raw_piece("b", "ernal loads without any amplifier", 48., 80.),
+            raw_piece("c", "without", 0., 68.),
+            raw_piece("d", "amplifiers.", 31., 68.),
+            raw_piece("e", "column", 160., 68.),
+            raw_piece("f", "table", 184., 68.),
+        ];
+        for i in [1, 3] {
+            ps[i].raw_layout_label = "plain text".into();
+        }
+        ps[5].raw_layout_label = "table_text".into();
+        super::seams::repair(
+            &mut ps,
+            &mut crate::stages::paragraph_finder_inputs::RandomDebugIdSource,
+        )
+        .unwrap();
+        assert_eq!(ps.len(), 3);
+        ps[0].split_lines().unwrap();
+        super::add_spaces_to_lines(&mut ps[0].lines).unwrap();
+        assert_eq!(ps[0].lines.len(), 2);
+        assert_eq!(
+            super::text_chars(ps[0].lines[0].characters()),
+            "To drive external loads without any amplifier"
+        );
+        assert_eq!(
+            super::text_chars(ps[0].lines[1].characters()),
+            "without amplifiers."
+        );
+    }
+
+    #[test]
+    fn trailing_punctuation_after_alternating_detector_boxes_stays_in_sentence() {
+        let mut ps = vec![
+            raw_piece("a", "The ", 0., 50.),
+            raw_piece("b", ".", 16., 50.),
+            raw_piece("c", "WAV file", 20., 50.),
+            raw_piece("d", ".", 52., 50.),
+        ];
+        for i in [1, 3] {
+            ps[i].raw_layout_label = "plain text".into();
+        }
+        super::seams::repair(
+            &mut ps,
+            &mut crate::stages::paragraph_finder_inputs::RandomDebugIdSource,
+        ).unwrap();
+        assert_eq!(ps.len(), 1);
+        assert_eq!(super::working_text(&ps[0]), "The .WAV file.");
     }
 }
