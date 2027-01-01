@@ -455,6 +455,9 @@ fn classify(
             continue;
         }
         let mut out = Vec::new();
+        if matches!(p.source.origin(), ParagraphOrigin::DocumentText {raw_layout_label,..} if raw_layout_label=="rotated_figure_label") {
+            continue;
+        }
         let mut first_bullet = false;
         let ids = match p.source.scope() {
             RenderScope::FormXobject { xobj_id } => xs.get(&xobj_id.0).unwrap_or(&page_ids),

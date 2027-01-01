@@ -991,6 +991,7 @@ fn process_page(
         p.update(true)?;
     }
 
+    structured::diagram_labels(&mut paras, &pf_layouts)?;
     let final_skipped = skipped;
 
     fix_overlap(&mut paras, *lp_page.page_number())?;

@@ -376,10 +376,12 @@ pub(super) fn recover(
             paras.splice(i..=i, [number, title]);
         }
     }
+    technical::symbols(paras, ids)?;
     technical::split(paras, ids)
 }
 
 mod technical;
+pub(super) use technical::diagram_labels;
 
 fn heading(cs: &[ParagraphFinderCharacter], column: Option<f64>) -> Option<(usize, usize)> {
     let end = cs.iter().position(is_space)?;
@@ -653,5 +655,83 @@ mod tests {
         technical::split(&mut ps, &mut RandomDebugIdSource).unwrap();
         assert_eq!(ps.len(), 5);
         assert!(ps.iter().all(|p| p.structured_role.is_none()));
+    }
+
+    #[test]
+    fn split_lowered_variable_only_at_a_real_bullet_gutter() {
+        let mut p = block();
+        let mut chars = vec![
+            glyph("•", area(0., 40., 4.)),
+            glyph(" ", area(4., 40., 24.)),
+            glyph("t", area(24., 40., 27.)),
+            glyph(
+                "A",
+                BoundingBox {
+                    x: 27.,
+                    y: 38.,
+                    x2: 32.,
+                    y2: 46.,
+                },
+            ),
+            glyph(" ", area(32., 40., 35.)),
+            glyph("is the time", area(35., 40., 89.)),
+        ];
+        p.lines = vec![line(&chars).unwrap()];
+        let mut ps = vec![p.clone()];
+        technical::symbols(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(ps.len(), 2);
+        assert_eq!(ps[0].structured_role, Some(Role::FixedLabel));
+        assert_eq!(working_text(&ps[1]), "is the time");
+        chars[3] = glyph("A", area(27., 40., 32.));
+        p.lines = vec![line(&chars).unwrap()];
+        let mut ps = vec![p];
+        technical::symbols(&mut ps, &mut RandomDebugIdSource).unwrap();
+        assert_eq!(ps.len(), 1);
+    }
+
+    #[test]
+    fn rotated_label_requires_a_figure_and_preserves_original_glyph_direction() {
+        let mut p = block();
+        p.raw_layout_label = "fallback_line".into();
+        let rows: Vec<_> = ["Bus", "Mat", "rix"]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let b = area(20., 20. + i as f64 * 10., 28.);
+                let c = glyph(s, b);
+                line(&[ParagraphFinderCharacter::new(
+                    *c.style(),
+                    b,
+                    c.render_order().clone(),
+                    10.,
+                    true,
+                    None,
+                    false,
+                    None,
+                    c.payload().clone(),
+                )])
+                .unwrap()
+            })
+            .rev()
+            .collect();
+        p.lines = rows;
+        p.update(true).unwrap();
+        let mut ps = vec![p];
+        diagram_labels(&mut ps, &[]).unwrap();
+        assert!(ps[0].vertical);
+        let figure = ParagraphFinderLayoutRegion::new(
+            LayoutId(3),
+            BoundingBox {
+                x: 0.,
+                y: 0.,
+                x2: 60.,
+                y2: 60.,
+            },
+            "figure".into(),
+        );
+        diagram_labels(&mut ps, &[figure]).unwrap();
+        assert_eq!(ps[0].unicode.as_deref(), Some("BusMatrix"));
+        assert!(ps[0].all_chars().iter().all(|c| *c.vertical()));
+        assert!(!ps[0].vertical);
     }
 }

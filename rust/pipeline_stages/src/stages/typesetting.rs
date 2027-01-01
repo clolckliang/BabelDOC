@@ -1008,6 +1008,7 @@ pub struct Typesetting {
 
 #[derive(Clone, Copy)]
 struct Anchor {
+    rotated: bool,
     right: bool,
     baseline: f64,
     expected: usize,
@@ -1016,10 +1017,12 @@ struct Anchor {
 impl Anchor {
     fn from_paragraph(p: &AddDebugInformationParagraph) -> Option<Self> {
         use babeldoc_ir::ParagraphLayoutRole as Role;
-        let ParagraphOrigin::DocumentText { layout_role, .. } = p.origin() else {
+        let ParagraphOrigin::DocumentText { layout_role, raw_layout_label, .. } = p.origin() else {
             return None;
         };
+        let rotated = raw_layout_label == "rotated_figure_label";
         let (right, baseline) = match layout_role {
+            _ if rotated => (false, 0.),
             Role::CoverHeading { baseline } => (true, *baseline),
             Role::Definition { baseline } | Role::SectionHeading { baseline } => (false, *baseline),
             _ => return None,
@@ -1038,6 +1041,7 @@ impl Anchor {
             })
             .sum();
         Some(Self {
+            rotated,
             right,
             baseline,
             expected,
@@ -1498,6 +1502,35 @@ impl Typesetting {
         let no_fit = (1., vec![], false);
         if units.len() != anchor.expected {
             return Ok(no_fit);
+        }
+        if anchor.rotated {
+            if units.is_empty() || units.iter().any(|u| u.unicode.is_none()) {
+                return Ok(no_fit);
+            }
+            let mut width = 0.;
+            for unit in units.iter_mut() {
+                width += unit.width()?;
+            }
+            let scale = ((b.y2 - b.y) / width).min(1.);
+            if !width.is_finite() || width <= 0. || scale < 0.75 {
+                return Ok(no_fit);
+            }
+            let mut y = (b.y + b.y2 - width * scale) / 2.;
+            let mut rendered = Vec::new();
+            for unit in units {
+                let mut placed = unit.relocate(0., 0., scale, false)?;
+                for mut glyph in placed.render(styles)?.0 {
+                    let advance = *glyph.advance();
+                    let height = glyph.bounding_box().y2;
+                    glyph.set_vertical(true);
+                    glyph.set_bounding_box(BoundingBox {
+                        x: b.x2 - height, x2: b.x2, y, y2: y + advance,
+                    });
+                    rendered.push(glyph);
+                    y += advance;
+                }
+            }
+            return Ok((scale, rendered, true));
         }
         // Source spans and superscripts store absolute glyph coordinates.
         // Position them on the target baseline during layout, before relocation.

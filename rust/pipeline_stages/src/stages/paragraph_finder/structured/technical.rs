@@ -192,3 +192,172 @@ pub(super) fn split(
     *paras = result;
     Ok(())
 }
+
+// Keep the bullet and the lowered variable in the source font. A wrapped
+// translation then has its own slot, independent of the bullet's gutter.
+fn variable_end(cs: &[ParagraphFinderCharacter]) -> Option<usize> {
+    if cs.first()?.char_unicode_cow()?.as_ref() != "•" {
+        return None;
+    }
+    let start = cs[1..].iter().position(|c| !is_space(c))? + 1;
+    let base = cs[start].bounding_box();
+    let h = base.y2 - base.y;
+    if base.x - cs[0].bounding_box().x2 < h
+        || !cs[start]
+            .char_unicode_cow()?
+            .chars()
+            .all(|c| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let end = cs[start + 1..].iter().position(is_space)? + start + 1;
+    if !(1..=5).contains(&(end - start - 1))
+        || !cs[start + 1..end].iter().all(|c| {
+            let b = c.bounding_box();
+            b.y < base.y - 0.08 * h
+                && b.y2 - b.y < h * 0.95
+                && c.char_unicode_cow()
+                    .is_some_and(|s| s.chars().all(|c| c.is_ascii_alphanumeric()))
+        })
+    {
+        return None;
+    }
+    let tail = text_chars(&cs[end..]);
+    let tail = tail.trim_start();
+    if !tail.starts_with("is ") && !tail.starts_with("= ") {
+        return None;
+    }
+    Some(end)
+}
+
+pub(super) fn symbols(
+    ps: &mut Vec<WorkingParagraph>,
+    ids: &mut dyn DebugIdSource,
+) -> Result<(), StageError> {
+    let mut out = Vec::with_capacity(ps.len());
+    for mut p in ps.drain(..) {
+        if p.structured_role.is_none()
+            && p.raw_layout_label == "plain text"
+            && visible(&p)
+            && let Some(cs) = p.lines.first().map(|l| l.characters())
+            && let Some(end) = variable_end(cs)
+            && let Some(start) = cs[end..].iter().position(|c| !is_space(c)).map(|n| n + end)
+        {
+            let baseline = cs[start].bounding_box().y;
+            let label = line(&cs[..end])?;
+            let body = line(&cs[start..])?;
+            out.push(part(&p, vec![label], Role::FixedLabel, p.debug_id.clone()));
+            p.lines[0] = body;
+            p.debug_id = id(ids)?;
+            p.structured_role = Some(Role::Definition { baseline });
+            p.raw_layout_label = "hanging_definition".into();
+        }
+        out.push(p);
+    }
+    *ps = out;
+    Ok(())
+}
+
+fn acronym_list(s: &str) -> bool {
+    let s = s.trim_end_matches(['.', ',', '…', ' ']);
+    s.contains(',')
+        && s.split(',').all(|part| {
+            let part = part.trim();
+            (2..=12).contains(&part.len())
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && part.bytes().any(|b| b.is_ascii_uppercase())
+        })
+}
+
+pub(in crate::stages::paragraph_finder) fn diagram_labels(
+    ps: &mut [WorkingParagraph],
+    layouts: &[ParagraphFinderLayoutRegion],
+) -> Result<(), StageError> {
+    let figures: Vec<_> = layouts
+        .iter()
+        .filter(|l| l.class_name() == "figure")
+        .map(|l| l.bounding_box())
+        .collect();
+    for p in ps {
+        if p.raw_layout_label == "hanging_definition" {
+            if let Some(b) = &mut p.bounding_box {
+                b.x = p.lines[0].bounding_box().x;
+            }
+            p.first_line_indent = false;
+        }
+        if p.raw_layout_label != "fallback_line"
+            || p.scope != RenderScope::PageMainStream
+            || p.structured_role.is_some()
+        {
+            continue;
+        }
+        let Some(b) = p.bounding_box else {
+            continue;
+        };
+        if !figures
+            .iter()
+            .any(|f| b.x >= f.x && b.y >= f.y && b.x2 <= f.x2 && b.y2 <= f.y2)
+        {
+            continue;
+        }
+        if !p.vertical {
+            if visible(p) && acronym_list(&working_text(p)) {
+                p.structured_role = Some(Role::FixedLabel);
+            }
+            continue;
+        }
+        // Only a single bottom-to-top Latin word, never drawing IDs or equations.
+        let mut cs: Vec<_> = p
+            .lines
+            .iter()
+            .flat_map(|l| l.characters())
+            .filter(|c| !is_space(c))
+            .cloned()
+            .collect();
+        if !(3..=32).contains(&cs.len()) {
+            continue;
+        }
+        cs.sort_by(|a, b| a.bounding_box().y.total_cmp(&b.bounding_box().y));
+        let first = cs[0].bounding_box();
+        if !cs.iter().all(|c| {
+            *c.vertical()
+                && c.style() == cs[0].style()
+                && c.formula_layout_id().is_none()
+                && (c.bounding_box().x - first.x).abs() < 0.25
+                && c.char_unicode_cow()
+                    .is_some_and(|s| s.chars().all(|c| c.is_ascii_alphabetic()))
+        }) || !cs
+            .windows(2)
+            .all(|w| (w[0].bounding_box().y2 - w[1].bounding_box().y).abs() < 0.6)
+        {
+            continue;
+        }
+        let text = text_chars(&cs);
+        if !text.bytes().any(|b| b.is_ascii_lowercase()) {
+            continue;
+        }
+        p.bounding_box = Some(union_boxes(
+            &cs.iter().map(|c| *c.bounding_box()).collect::<Vec<_>>(),
+        )?);
+        p.lines = vec![line(&cs)?];
+        p.unicode = Some(text);
+        p.vertical = false;
+        p.raw_layout_label = "rotated_figure_label".into();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preserve_only_identifier_lists() {
+        for s in ["ADC, SPI, USART,", "TIM, DAC...", "I2C, SPI"] {
+            assert!(super::acronym_list(s));
+        }
+        for s in ["DMA", "ADC, timer", "1, 2", "AHB peripherals:"] {
+            assert!(!super::acronym_list(s));
+        }
+    }
+}
